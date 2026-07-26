@@ -2369,7 +2369,7 @@ USAGE
 
 FLAGS
   --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
-  --limit=<value>    The number of items to fetch each query. Defaults to 3 and is capped at 25.
+  --limit=<value>    The number of items to show in each section. Defaults to 3 and is capped at 25.
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
@@ -2377,6 +2377,13 @@ DESCRIPTION
 
 ALIASES
   $ eas status
+
+EXAMPLES
+  $ eas status 	 # Show a concise project snapshot
+
+  $ eas status --json 	 # Output a machine-readable snapshot for agents and automation
+
+  $ eas status --json --limit 10 	 # Include more activity from each section
 ```
 
 _See code: [packages/eas-cli/src/commands/project/status.ts](https://github.com/expo/eas-cli/blob/v21.0.2/packages/eas-cli/src/commands/project/status.ts)_
@@ -2391,7 +2398,7 @@ USAGE
 
 FLAGS
   --json             Enable JSON output, non-JSON messages will be printed to stderr. Implies --non-interactive.
-  --limit=<value>    The number of items to fetch each query. Defaults to 3 and is capped at 25.
+  --limit=<value>    The number of items to show in each section. Defaults to 3 and is capped at 25.
   --non-interactive  Run the command in non-interactive mode.
 
 DESCRIPTION
@@ -2399,6 +2406,13 @@ DESCRIPTION
 
 ALIASES
   $ eas status
+
+EXAMPLES
+  $ eas status 	 # Show a concise project snapshot
+
+  $ eas status --json 	 # Output a machine-readable snapshot for agents and automation
+
+  $ eas status --json --limit 10 	 # Include more activity from each section
 ```
 
 ## `eas submit`
