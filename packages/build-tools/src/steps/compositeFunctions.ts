@@ -5,14 +5,16 @@
 import { bunyan } from '@expo/logger';
 import {
   CompositeFunctionCatalog,
-  CompositeFunctionConfig,
-  CompositeFunctionConfigZ,
   Hooks,
+  LocalFunctionConfig,
+  LocalFunctionConfigZ,
   Step,
+  isLegacyFunctionConfig,
   parseHookKey,
 } from '@expo/eas-build-job';
 import {
   buildCompositeFunctionCatalogFromStepsAsync,
+  resolveLegacyFunctionModulePath,
   resolveLocalCompositeFunctionPath,
 } from '@expo/steps';
 import fs from 'fs/promises';
@@ -24,7 +26,7 @@ async function loadLocalCompositeFunctionConfigAsync(
   projectRoot: string,
   compositeFunctionPath: string,
   { logger }: { logger?: bunyan } = {}
-): Promise<CompositeFunctionConfig> {
+): Promise<LocalFunctionConfig> {
   const resolvedPath = resolveLocalCompositeFunctionPath(projectRoot, compositeFunctionPath);
 
   for (const ext of ['yml', 'yaml'] as const) {
@@ -54,16 +56,24 @@ async function loadLocalCompositeFunctionConfigAsync(
         }
       );
     }
-    let config: CompositeFunctionConfig;
+    let config: LocalFunctionConfig;
     try {
-      config = CompositeFunctionConfigZ.parse(parsed);
+      config = LocalFunctionConfigZ.parse(parsed);
     } catch (err) {
       if (err instanceof ZodError) {
         throw new Error(
-          `Invalid composite function "${compositeFunctionPath}": ${z.prettifyError(err)}`
+          `Invalid local function "${compositeFunctionPath}": ${z.prettifyError(err)}`
         );
       }
       throw err;
+    }
+    // The catalog is consumed by the steps parser, which expects an absolute module path.
+    if (isLegacyFunctionConfig(config) && config.path !== undefined) {
+      config.path = await resolveFunctionModulePathAsync({
+        projectRoot,
+        functionPath: compositeFunctionPath,
+        modulePath: config.path,
+      });
     }
     logger?.debug(
       `Loaded local composite function "${compositeFunctionPath}" from ${path.relative(projectRoot, absolutePath)}`
@@ -74,6 +84,47 @@ async function loadLocalCompositeFunctionConfigAsync(
   throw new Error(
     `Local composite function "${compositeFunctionPath}" was referenced by a step but no such composite function exists. A local composite function is resolved from a "function.yml" (or "function.yaml") file at the referenced path relative to the EAS project root (e.g. "uses: ${compositeFunctionPath}" resolves "${compositeFunctionPath}/function.yml"). The recommended convention is to keep composite functions under ".eas/functions/<name>".`
   );
+}
+
+/**
+ * Single-step functions never join `workflow.buildFunctions`, so
+ * `BuildWorkflowValidator.validateCustomFunctionModulesAsync` will not check their modules. This
+ * is where a missing module has to be caught, before the job is parsed.
+ */
+async function resolveFunctionModulePathAsync({
+  projectRoot,
+  functionPath,
+  modulePath,
+}: {
+  projectRoot: string;
+  functionPath: string;
+  modulePath: string;
+}): Promise<string> {
+  const resolvedModulePath = resolveLegacyFunctionModulePath({
+    projectRoot,
+    functionPath,
+    modulePath,
+  });
+  if (!(await pathExistsAsync(resolvedModulePath))) {
+    throw new Error(
+      `Local function "${functionPath}" declares "path: ${modulePath}", but there is no such directory at ${resolvedModulePath}.`
+    );
+  }
+  if (!(await pathExistsAsync(path.join(resolvedModulePath, 'package.json')))) {
+    throw new Error(
+      `Local function "${functionPath}" declares "path: ${modulePath}", but the module directory ${resolvedModulePath} does not contain a package.json file.`
+    );
+  }
+  return resolvedModulePath;
+}
+
+async function pathExistsAsync(target: string): Promise<boolean> {
+  try {
+    await fs.access(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function buildCompositeFunctionCatalogAsync(
