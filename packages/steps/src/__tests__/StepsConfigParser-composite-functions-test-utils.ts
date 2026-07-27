@@ -1,4 +1,4 @@
-import { CompositeFunctionCatalog, CompositeFunctionConfigZ, Step } from '@expo/eas-build-job';
+import { CompositeFunctionCatalog, LocalFunctionConfigZ, Step } from '@expo/eas-build-job';
 
 import { createGlobalContextMock } from './utils/context';
 import { BuildFunction } from '../BuildFunction';
@@ -13,7 +13,7 @@ export const SETUP = './.eas/functions/setup';
 export function makeCatalog(entries: Record<string, unknown>): CompositeFunctionCatalog {
   const catalog: CompositeFunctionCatalog = {};
   for (const [compositeFunctionPath, raw] of Object.entries(entries)) {
-    catalog[compositeFunctionPath] = CompositeFunctionConfigZ.parse(raw);
+    catalog[compositeFunctionPath] = LocalFunctionConfigZ.parse(raw);
   }
   return catalog;
 }

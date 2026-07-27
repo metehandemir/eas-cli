@@ -135,13 +135,11 @@ export function constructHookEntriesFromValidatedSteps(
     }
     if (isLocalCompositeFunctionPath(step.uses)) {
       entries.push({
-        steps: compositeFunctionExpander
-          .expandCompositeFunctionStep(
-            step,
-            parseLocalCompositeFunctionPath(step.uses),
-            BuildStep.getNewId(step.id)
-          )
-          .getFlattenedSteps(),
+        steps: compositeFunctionExpander.expandLocalFunctionStep(
+          step,
+          parseLocalCompositeFunctionPath(step.uses),
+          BuildStep.getNewId(step.id)
+        ),
       });
       continue;
     }

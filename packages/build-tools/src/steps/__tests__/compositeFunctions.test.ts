@@ -1,3 +1,5 @@
+import { isLegacyFunctionConfig } from '@expo/eas-build-job';
+import assert from 'assert';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -43,6 +45,7 @@ describe(buildCompositeFunctionCatalogAsync, () => {
 
     expect(Object.keys(catalog)).toEqual(['./.eas/functions/setup']);
     const action = catalog['./.eas/functions/setup'];
+    assert(!isLegacyFunctionConfig(action));
     expect(action.name).toBe('Setup');
     expect(action.runs.steps).toHaveLength(1);
     expect(action.outputs?.version.value).toBe('${{ steps.read.outputs.version }}');

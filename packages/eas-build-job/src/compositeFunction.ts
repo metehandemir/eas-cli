@@ -288,4 +288,5 @@ export function isLegacyFunctionConfig(
   return config.runs === undefined;
 }
 
-export type CompositeFunctionCatalog = Record<string, CompositeFunctionConfig>;
+/** Local functions of either shape, keyed by their normalized `uses:` path. */
+export type CompositeFunctionCatalog = Record<string, LocalFunctionConfig>;

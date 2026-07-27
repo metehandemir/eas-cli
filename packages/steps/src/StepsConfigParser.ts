@@ -257,13 +257,11 @@ export class StepsConfigParser extends AbstractConfigParser {
     { buildFunctionById, compositeFunctionExpander }: FunctionMapsWithExpander
   ): BuildStep[] {
     if (isLocalCompositeFunctionPath(step.uses)) {
-      return compositeFunctionExpander
-        .expandCompositeFunctionStep(
-          step,
-          parseLocalCompositeFunctionPath(step.uses),
-          BuildStep.getNewId(step.id)
-        )
-        .getFlattenedSteps();
+      return compositeFunctionExpander.expandLocalFunctionStep(
+        step,
+        parseLocalCompositeFunctionPath(step.uses),
+        BuildStep.getNewId(step.id)
+      );
     }
 
     const buildFunction = buildFunctionById[step.uses];

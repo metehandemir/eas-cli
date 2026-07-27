@@ -1,10 +1,11 @@
-import { CompositeFunctionConfigZ } from '@expo/eas-build-job';
+import { CompositeFunctionConfigZ, LocalFunctionConfigZ } from '@expo/eas-build-job';
 import path from 'path';
 
 import {
   buildCompositeFunctionCatalogFromStepsAsync,
   isLocalCompositeFunctionPath,
   parseLocalCompositeFunctionPath,
+  resolveLegacyFunctionModulePath,
   resolveLocalCompositeFunctionPath,
 } from '../localCompositeFunctions';
 
@@ -154,6 +155,39 @@ describe(buildCompositeFunctionCatalogFromStepsAsync, () => {
     expect(Object.keys(catalog).sort()).toEqual(paths.sort());
   });
 
+  it('loads a single-step function without recursing into it', async () => {
+    const loadedPaths: string[] = [];
+    const catalog = await buildCompositeFunctionCatalogFromStepsAsync({
+      rootSteps: [{ uses: './.eas/functions/say-hi' }],
+      loadCompositeFunction: async compositeFunctionPath => {
+        loadedPaths.push(compositeFunctionPath);
+        return LocalFunctionConfigZ.parse({ command: 'echo hi' });
+      },
+    });
+
+    expect(loadedPaths).toEqual(['./.eas/functions/say-hi']);
+    expect(Object.keys(catalog)).toEqual(['./.eas/functions/say-hi']);
+  });
+
+  it('loads a single-step function referenced from inside a composite function', async () => {
+    const catalog = await buildCompositeFunctionCatalogFromStepsAsync({
+      rootSteps: [{ uses: './.eas/functions/outer' }],
+      loadCompositeFunction: async compositeFunctionPath => {
+        if (compositeFunctionPath === './.eas/functions/outer') {
+          return LocalFunctionConfigZ.parse({
+            runs: { steps: [{ uses: './.eas/functions/say-hi' }] },
+          });
+        }
+        return LocalFunctionConfigZ.parse({ command: 'echo hi' });
+      },
+    });
+
+    expect(Object.keys(catalog).sort()).toEqual([
+      './.eas/functions/outer',
+      './.eas/functions/say-hi',
+    ]);
+  });
+
   it('collects normalized action paths from steps', async () => {
     const loadedPaths: string[] = [];
     await buildCompositeFunctionCatalogFromStepsAsync({
@@ -233,5 +267,40 @@ describe(resolveLocalCompositeFunctionPath, () => {
     expect(resolveLocalCompositeFunctionPath(projectRoot, '../shared-actions/deploy')).toBe(
       path.resolve(projectRoot, '../shared-actions/deploy')
     );
+  });
+});
+
+describe(resolveLegacyFunctionModulePath, () => {
+  const projectRoot = path.resolve('/tmp/project');
+
+  it('resolves a relative module path against the function directory', () => {
+    expect(
+      resolveLegacyFunctionModulePath({
+        projectRoot,
+        functionPath: './.eas/functions/say-hi',
+        modulePath: './my-function',
+      })
+    ).toBe(path.join(projectRoot, '.eas', 'functions', 'say-hi', 'my-function'));
+  });
+
+  it('resolves a module path pointing outside the function directory', () => {
+    expect(
+      resolveLegacyFunctionModulePath({
+        projectRoot,
+        functionPath: './.eas/functions/say-hi',
+        modulePath: '../shared/my-function',
+      })
+    ).toBe(path.join(projectRoot, '.eas', 'functions', 'shared', 'my-function'));
+  });
+
+  it('passes an absolute module path through', () => {
+    const absolutePath = path.resolve('/opt/functions/say-hi');
+    expect(
+      resolveLegacyFunctionModulePath({
+        projectRoot,
+        functionPath: './.eas/functions/say-hi',
+        modulePath: absolutePath,
+      })
+    ).toBe(absolutePath);
   });
 });

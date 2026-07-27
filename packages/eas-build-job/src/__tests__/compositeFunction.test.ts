@@ -127,9 +127,11 @@ describe('LegacyFunctionConfigZ', () => {
   });
 
   it('rejects a config declaring both command and path', () => {
-    expect(parseErrorMessages(LegacyFunctionConfigZ, { command: 'echo hi', path: './fn' })).toEqual([
-      'A local function must declare either "command" (a shell script) or "path" (a JavaScript function module), not both.',
-    ]);
+    expect(parseErrorMessages(LegacyFunctionConfigZ, { command: 'echo hi', path: './fn' })).toEqual(
+      [
+        'A local function must declare either "command" (a shell script) or "path" (a JavaScript function module), not both.',
+      ]
+    );
   });
 
   it('rejects a config declaring neither command nor path', () => {

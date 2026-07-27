@@ -1,23 +1,26 @@
 /**
- * Expands local composite functions (`uses: ./path/to/function`) into a
- * {@link CompositeBuildStep} tree at parse time.
+ * Expands local functions (`uses: ./path/to/function`) into build steps at parse time.
  *
- * Each call becomes a node with prefixed child ids (`caller__inner`); the parser
- * flattens the tree into the workflow. Expanded steps carry a
- * {@link BuildStepCompositeFunctionScope} so `${{ steps.* }}` and `${{ inputs.* }}`
- * resolve against composite-function-local names.
+ * A composite function call becomes a {@link CompositeBuildStep} node with prefixed child ids
+ * (`caller__inner`); the parser flattens the tree into the workflow. Expanded steps carry a
+ * {@link BuildStepCompositeFunctionScope} so `${{ steps.* }}` and `${{ inputs.* }}` resolve
+ * against composite-function-local names. A single-step (`command`/`path`) function call becomes
+ * one ordinary build step keeping the caller's own id.
  */
 import {
   CompositeFunctionCatalog,
   CompositeFunctionConfig,
   FunctionStep,
+  LegacyFunctionConfig,
+  LocalFunctionConfig,
   ShellStep,
   Step,
+  isLegacyFunctionConfig,
   isStepFunctionStep,
   isStepShellStep,
 } from '@expo/eas-build-job';
 
-import { BuildFunctionById } from './BuildFunction';
+import { BuildFunction, BuildFunctionById } from './BuildFunction';
 import { BuildFunctionGroupById } from './BuildFunctionGroup';
 import { BuildStep, BuildStepOutputAccessor } from './BuildStep';
 import { BuildStepCompositeFunctionScope } from './BuildStepCompositeFunctionScope';
@@ -31,6 +34,7 @@ import {
 import { CompositeBuildStep } from './CompositeBuildStep';
 import { BuildConfigError } from './errors';
 import { duplicates } from './utils/expodash/duplicates';
+import { createBuildFunctionFromLegacyFunctionConfig } from './utils/legacyFunction';
 import {
   getLocalCompositeFunctionCallWorkingDirectoryError,
   isLocalCompositeFunctionPath,
@@ -49,12 +53,12 @@ export type FunctionMapsWithExpander = FunctionMaps & {
   compositeFunctionExpander: CompositeFunctionExpander;
 };
 
-type CompositeFunctionCall = {
+type LocalFunctionCall = {
   compositeFunctionPath: string;
-  /** Caller-assigned id used as prefix for all inner step ids. */
+  /** Caller-assigned id; for a composite function also the prefix of all inner step ids. */
   syntheticStepId: string;
   name?: string;
-  /** Caller-provided input values, consumed when composite function inputs are interpolated. */
+  /** Caller-provided input values, consumed when function inputs are interpolated. */
   callWith?: Record<string, unknown>;
   callIf?: string;
   parentScope?: BuildStepCompositeFunctionScope;
@@ -68,21 +72,25 @@ type StepOverrides = {
 };
 
 export class CompositeFunctionExpander {
+  /** Cached per path: a `BuildFunction` is stateless, and one path may be called many times. */
+  private readonly legacyFunctionByPath = new Map<string, BuildFunction>();
+
   constructor(
     private readonly ctx: BuildStepGlobalContext,
     private readonly compositeFunctionCatalog: CompositeFunctionCatalog,
     private readonly functionMaps: FunctionMaps
   ) {}
 
-  public expandCompositeFunctionStep(
+  /** Steps a local function call expands to: many for a composite function, one otherwise. */
+  public expandLocalFunctionStep(
     step: FunctionStep,
-    compositeFunctionPath: string,
+    functionPath: string,
     syntheticStepId: string
-  ): CompositeBuildStep {
-    this.rejectCompositeFunctionCallWorkingDirectory(step);
-    return this.expand(
+  ): BuildStep[] {
+    this.rejectLocalFunctionCallWorkingDirectory(step);
+    const expanded = this.expandCall(
       {
-        compositeFunctionPath,
+        compositeFunctionPath: functionPath,
         syntheticStepId,
         name: step.name,
         callWith: step.with,
@@ -91,21 +99,58 @@ export class CompositeFunctionExpander {
       },
       new Set<string>()
     );
+    return expanded instanceof CompositeBuildStep ? expanded.getFlattenedSteps() : [expanded];
   }
 
   // The call step expands away; `working_directory` on it would never apply.
-  private rejectCompositeFunctionCallWorkingDirectory(step: FunctionStep): void {
+  private rejectLocalFunctionCallWorkingDirectory(step: FunctionStep): void {
     if (step.working_directory !== undefined) {
       throw new BuildConfigError(getLocalCompositeFunctionCallWorkingDirectoryError(step.uses));
     }
   }
 
+  private expandCall(call: LocalFunctionCall, visited: ReadonlySet<string>): BuildStep {
+    const localFunction = this.lookupLocalFunction(call.compositeFunctionPath);
+    if (isLegacyFunctionConfig(localFunction)) {
+      return this.createLegacyFunctionStep(call, localFunction);
+    }
+    return this.expand(call, localFunction, visited);
+  }
+
+  /**
+   * A single-step function keeps the caller's id and takes the call-site `if` as its own
+   * condition; there is no expansion scope to hang it on.
+   */
+  private createLegacyFunctionStep(
+    call: LocalFunctionCall,
+    config: LegacyFunctionConfig
+  ): BuildStep {
+    const { compositeFunctionPath } = call;
+    let buildFunction = this.legacyFunctionByPath.get(compositeFunctionPath);
+    if (!buildFunction) {
+      buildFunction = createBuildFunctionFromLegacyFunctionConfig(compositeFunctionPath, config);
+      this.legacyFunctionByPath.set(compositeFunctionPath, buildFunction);
+    }
+    return buildFunction.createBuildStepFromFunctionCall(this.ctx, {
+      id: call.syntheticStepId,
+      name: call.name,
+      callInputs: call.callWith,
+      shell: config.shell,
+      env: call.inheritedEnv,
+      ifCondition: call.callIf,
+      compositeFunctionScope: call.parentScope,
+    });
+  }
+
   // `visited.size` is the current composite function nesting depth.
-  private expand(call: CompositeFunctionCall, visited: ReadonlySet<string>): CompositeBuildStep {
+  private expand(
+    call: LocalFunctionCall,
+    compositeFunction: CompositeFunctionConfig,
+    visited: ReadonlySet<string>
+  ): CompositeBuildStep {
     const { compositeFunctionPath, syntheticStepId } = call;
     this.guardAgainstRunawayRecursion(compositeFunctionPath, visited);
 
-    const compositeFunction = this.lookupCompositeFunction(compositeFunctionPath);
     const compositeFunctionDisplayName =
       call.name ?? compositeFunction.name ?? compositeFunctionPath;
     const innerSteps = compositeFunction.runs.steps;
@@ -180,14 +225,14 @@ export class CompositeFunctionExpander {
     }
   }
 
-  private lookupCompositeFunction(compositeFunctionPath: string): CompositeFunctionConfig {
-    const compositeFunction = this.compositeFunctionCatalog[compositeFunctionPath];
-    if (!compositeFunction) {
+  private lookupLocalFunction(compositeFunctionPath: string): LocalFunctionConfig {
+    const localFunction = this.compositeFunctionCatalog[compositeFunctionPath];
+    if (!localFunction) {
       throw new BuildConfigError(
-        `Local composite function "${compositeFunctionPath}" does not exist. Expected a "function.yml" (or "function.yaml") file at "${compositeFunctionPath}" relative to the EAS project root (convention: ".eas/functions/<name>").`
+        `Local function "${compositeFunctionPath}" does not exist. Expected a "function.yml" (or "function.yaml") file at "${compositeFunctionPath}" relative to the EAS project root (convention: ".eas/functions/<name>").`
       );
     }
-    return compositeFunction;
+    return localFunction;
   }
 
   private expandInnerStep(
@@ -207,8 +252,8 @@ export class CompositeFunctionExpander {
 
     if (isStepFunctionStep(innerStep)) {
       if (isLocalCompositeFunctionPath(innerStep.uses)) {
-        this.rejectCompositeFunctionCallWorkingDirectory(innerStep);
-        return this.expandNestedCompositeFunctionCall(innerStep, {
+        this.rejectLocalFunctionCallWorkingDirectory(innerStep);
+        return this.expandNestedLocalFunctionCall(innerStep, {
           compositeFunctionPath: parseLocalCompositeFunctionPath(innerStep.uses),
           newId,
           overrides,
@@ -239,7 +284,7 @@ export class CompositeFunctionExpander {
     };
   }
 
-  private expandNestedCompositeFunctionCall(
+  private expandNestedLocalFunctionCall(
     innerStep: FunctionStep,
     {
       compositeFunctionPath,
@@ -254,8 +299,8 @@ export class CompositeFunctionExpander {
       scope: BuildStepCompositeFunctionScope;
       visited: ReadonlySet<string>;
     }
-  ): CompositeBuildStep {
-    return this.expand(
+  ): BuildStep {
+    return this.expandCall(
       {
         compositeFunctionPath,
         syntheticStepId: newId,
