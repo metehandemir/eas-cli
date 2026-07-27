@@ -1,6 +1,11 @@
-import { CompositeFunctionConfig, CompositeFunctionConfigZ } from '@expo/eas-build-job';
+import {
+  LocalFunctionConfig,
+  LocalFunctionConfigZ,
+  isLegacyFunctionConfig,
+} from '@expo/eas-build-job';
 import {
   buildCompositeFunctionCatalogFromStepsAsync,
+  resolveLegacyFunctionModulePath,
   resolveLocalCompositeFunctionPath,
 } from '@expo/steps';
 import { promises as fs } from 'fs';
@@ -26,7 +31,7 @@ export async function validateWorkflowLocalCompositeFunctionsAsync(
 async function loadLocalCompositeFunctionConfigAsync(
   projectDir: string,
   compositeFunctionPath: string
-): Promise<CompositeFunctionConfig> {
+): Promise<LocalFunctionConfig> {
   const resolvedPath = resolveLocalCompositeFunctionPath(projectDir, compositeFunctionPath);
 
   for (const ext of COMPOSITE_FUNCTION_FILE_EXTENSIONS) {
@@ -35,6 +40,9 @@ async function loadLocalCompositeFunctionConfigAsync(
       path.join(resolvedPath, `function.${ext}`)
     );
     if (config) {
+      if (isLegacyFunctionConfig(config) && config.path !== undefined) {
+        await validateFunctionModulePathAsync(projectDir, compositeFunctionPath, config.path);
+      }
       Log.debug(`Validated local composite function "${compositeFunctionPath}"`);
       return config;
     }
@@ -45,10 +53,42 @@ async function loadLocalCompositeFunctionConfigAsync(
   );
 }
 
+/** A `path` function ships a prebuilt JavaScript module; a missing one must not reach the build. */
+async function validateFunctionModulePathAsync(
+  projectDir: string,
+  functionPath: string,
+  modulePath: string
+): Promise<void> {
+  const resolvedModulePath = resolveLegacyFunctionModulePath({
+    projectRoot: projectDir,
+    functionPath,
+    modulePath,
+  });
+  if (!(await pathExistsAsync(resolvedModulePath))) {
+    throw new Error(
+      `Local function "${functionPath}" declares "path: ${modulePath}", but there is no such directory at ${resolvedModulePath}.`
+    );
+  }
+  if (!(await pathExistsAsync(path.join(resolvedModulePath, 'package.json')))) {
+    throw new Error(
+      `Local function "${functionPath}" declares "path: ${modulePath}", but the module directory ${resolvedModulePath} does not contain a package.json file.`
+    );
+  }
+}
+
+async function pathExistsAsync(target: string): Promise<boolean> {
+  try {
+    await fs.access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function readCompositeFunctionConfigFileAsync(
   compositeFunctionPath: string,
   absolutePath: string
-): Promise<CompositeFunctionConfig | null> {
+): Promise<LocalFunctionConfig | null> {
   let rawContents: string;
   try {
     rawContents = await fs.readFile(absolutePath, 'utf-8');
@@ -76,10 +116,10 @@ async function readCompositeFunctionConfigFileAsync(
     );
   }
 
-  const result = CompositeFunctionConfigZ.safeParse(parsed);
+  const result = LocalFunctionConfigZ.safeParse(parsed);
   if (!result.success) {
     throw new Error(
-      `Invalid composite function "${compositeFunctionPath}": ${z.prettifyError(result.error)}`
+      `Invalid local function "${compositeFunctionPath}": ${z.prettifyError(result.error)}`
     );
   }
 
